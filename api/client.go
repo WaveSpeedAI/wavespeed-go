@@ -220,6 +220,7 @@ type prediction struct {
 	Model     string            `json:"model"`
 	Status    string            `json:"status"`
 	Outputs   []any             `json:"outputs"`
+	Details   map[string]any    `json:"details,omitempty"`
 	Error     string            `json:"error"`
 	Code      int               `json:"code"`
 	CreatedAt string            `json:"created_at"`
@@ -459,17 +460,19 @@ func (c *Client) submit(model string, input map[string]any, enableSyncMode bool,
 	}
 
 	if enableSyncMode {
-		return "", map[string]any{
-			"data": map[string]any{
-				"id":         result.Data.ID,
-				"status":     result.Data.Status,
-				"error":      result.Data.Error,
-				"outputs":    result.Data.Outputs,
-				"code":       result.Data.Code,
-				"created_at": result.Data.CreatedAt,
-				"urls":       result.Data.URLs,
-			},
-		}, nil
+		data := map[string]any{
+			"id":         result.Data.ID,
+			"status":     result.Data.Status,
+			"error":      result.Data.Error,
+			"outputs":    result.Data.Outputs,
+			"code":       result.Data.Code,
+			"created_at": result.Data.CreatedAt,
+			"urls":       result.Data.URLs,
+		}
+		if result.Data.Details != nil {
+			data["details"] = result.Data.Details
+		}
+		return "", map[string]any{"data": data}, nil
 	}
 
 	requestID := result.Data.ID
@@ -614,7 +617,7 @@ func (c *Client) wait(requestID string, timeout float64, pollInterval float64) (
 			if !ok {
 				outputs = []any{}
 			}
-			return map[string]any{"outputs": outputs}, nil
+			return completedResult(outputs, data), nil
 		}
 
 		// "failed", "cancelled", "timeout" and "deleted" are all terminal: the task will
@@ -633,6 +636,16 @@ func (c *Client) wait(requestID string, timeout float64, pollInterval float64) (
 
 		sleepFunc(time.Duration(pollInterval * float64(time.Second)))
 	}
+}
+
+// completedResult builds the Run result: the outputs, plus the optional
+// "details" object when the API returned one.
+func completedResult(outputs any, data map[string]any) map[string]any {
+	result := map[string]any{"outputs": outputs}
+	if details, ok := data["details"].(map[string]any); ok {
+		result["details"] = details
+	}
+	return result
 }
 
 func (c *Client) isRetryableError(err error) bool {
@@ -751,7 +764,7 @@ func (c *Client) Run(model string, input map[string]any, opts ...RunOption) (map
 					if !ok {
 						outputs = []any{}
 					}
-					return map[string]any{"outputs": outputs}, nil
+					return completedResult(outputs, data), nil
 				}
 				err = syncModeError(c.baseURL, data)
 			} else {
@@ -794,8 +807,11 @@ type RunDetail struct {
 
 // RunNoThrowResult is the result of RunNoThrow method.
 type RunNoThrowResult struct {
-	Outputs []any     `json:"outputs"`
-	Detail  RunDetail `json:"detail"`
+	Outputs []any `json:"outputs"`
+	// Details is the optional structured information about the outputs
+	// (the API's "details" object); nil when the model returns none.
+	Details map[string]any `json:"details,omitempty"`
+	Detail  RunDetail      `json:"detail"`
 }
 
 // RunNoThrow executes a model and waits for the output (no-throw version).
@@ -888,8 +904,10 @@ func (c *Client) RunNoThrow(model string, input map[string]any, opts ...RunOptio
 					outputs = []any{}
 				}
 				createdAt, _ := data["created_at"].(string)
+				details, _ := data["details"].(map[string]any)
 				return &RunNoThrowResult{
 					Outputs: outputs,
+					Details: details,
 					Detail: RunDetail{
 						TaskID:    taskID,
 						Status:    "completed",
@@ -906,8 +924,10 @@ func (c *Client) RunNoThrow(model string, input map[string]any, opts ...RunOptio
 				if !ok {
 					outputs = []any{}
 				}
+				details, _ := result["details"].(map[string]any)
 				return &RunNoThrowResult{
 					Outputs: outputs,
+					Details: details,
 					Detail: RunDetail{
 						TaskID: requestID,
 						Status: "completed",

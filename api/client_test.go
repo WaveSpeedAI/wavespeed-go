@@ -1356,3 +1356,60 @@ func TestRequestKindDefaultsAndOverride(t *testing.T) {
 		t.Errorf("explicit must beat override, got %v", got)
 	}
 }
+
+func TestRunCarriesDetails(t *testing.T) {
+	const completed = `{"code":200,"data":{"id":"req-123","status":"completed","outputs":[{"url":"https://example.com/a.mp4","duration":5}],"details":{"clips":[{"start":0,"end":5}]}}}`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/wavespeed-ai/z-image/turbo", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(completed))
+	})
+	mux.HandleFunc("/api/v3/predictions/req-123/result", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(completed))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient(WithAPIKey("test-key"), WithBaseURL(server.URL))
+	input := map[string]any{"prompt": "test"}
+
+	for _, sync := range []bool{false, true} {
+		result, err := client.Run("wavespeed-ai/z-image/turbo", input, WithSyncMode(sync))
+		if err != nil {
+			t.Fatalf("sync=%v: unexpected error: %v", sync, err)
+		}
+		outputs, _ := result["outputs"].([]any)
+		if len(outputs) != 1 {
+			t.Fatalf("sync=%v: expected 1 output, got %+v", sync, result)
+		}
+		if item, ok := outputs[0].(map[string]any); !ok || item["duration"] != float64(5) {
+			t.Errorf("sync=%v: object output not passed on whole: %+v", sync, outputs[0])
+		}
+		details, ok := result["details"].(map[string]any)
+		if !ok || details["clips"] == nil {
+			t.Errorf("sync=%v: expected details in result, got %+v", sync, result)
+		}
+
+		noThrow := client.RunNoThrow("wavespeed-ai/z-image/turbo", input, WithSyncMode(sync))
+		if noThrow.Details["clips"] == nil {
+			t.Errorf("sync=%v: expected details in RunNoThrow result, got %+v", sync, noThrow)
+		}
+	}
+}
+
+func TestRunOmitsDetailsWhenAbsent(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/wavespeed-ai/z-image/turbo", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"code":200,"data":{"id":"req-123","status":"completed","outputs":["https://example.com/out.png"]}}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient(WithAPIKey("test-key"), WithBaseURL(server.URL))
+	result, err := client.Run("wavespeed-ai/z-image/turbo", map[string]any{"prompt": "test"}, WithSyncMode(true))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := result["details"]; ok {
+		t.Errorf("expected no details key, got %+v", result)
+	}
+}
